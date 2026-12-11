@@ -24,6 +24,7 @@ use ApiPlatform\Metadata\Property\Factory\PropertyMetadataFactoryInterface;
 use ApiPlatform\Metadata\Property\Factory\PropertyNameCollectionFactoryInterface;
 use ApiPlatform\Metadata\Resource\Factory\ResourceMetadataCollectionFactoryInterface;
 use ApiPlatform\Metadata\ResourceAccessCheckerInterface;
+use ApiPlatform\Metadata\ResourceAwareInterface;
 use ApiPlatform\Metadata\ResourceClassResolverInterface;
 use ApiPlatform\Metadata\SubtypeResolverInterface;
 use ApiPlatform\Metadata\UrlGeneratorInterface;
@@ -257,6 +258,10 @@ abstract class AbstractItemNormalizer extends AbstractObjectNormalizer implement
             return true;
         }
 
+        if (null !== $this->getNamedResource($type, $context)) {
+            return true;
+        }
+
         return $this->localCache[$type] ?? $this->localCache[$type] = $this->resourceClassResolver->isResourceClass($type);
     }
 
@@ -286,45 +291,52 @@ abstract class AbstractItemNormalizer extends AbstractObjectNormalizer implement
             }
         }
 
-        // An IRI references an existing resource, its type is resolved when it is retrieved
-        if (null === ($objectToPopulate = $this->extractObjectToPopulate($resourceClass, $context, static::OBJECT_TO_POPULATE)) && !\is_string($data)) {
-            $normalizedData = \is_scalar($data) ? [$data] : $this->prepareForDenormalization($data);
-            $resolvedTypes = [];
-            $replacedRealClass = \is_string($replacedClass) ? $this->getRealClassName($replacedClass) : null;
-            do {
-                $resolvedTypes[$type] = true;
-                if (null !== $this->subtypeResolver && null !== $replacedRealClass && is_a($replacedRealClass, $type, true) && null !== ($typeMapping = $this->classDiscriminatorResolver?->getMappingForClass($type)) && !isset($normalizedData[$this->getTypePropertyKey($typeMapping->getTypeProperty(), $type, $format, $context)])) {
-                    $type = $replacedRealClass;
-                    break;
-                }
+        $namedResource = $this->getNamedResource($type, $context);
+        if (null !== $namedResource) {
+            $resourceClass = $namedResource;
+            $objectToPopulate = $this->extractObjectToPopulate($type, $context, static::OBJECT_TO_POPULATE);
+            $context['api_denormalize'] = true;
+        } else {
+            // An IRI references an existing resource, its type is resolved when it is retrieved
+            if (null === ($objectToPopulate = $this->extractObjectToPopulate($resourceClass, $context, static::OBJECT_TO_POPULATE)) && !\is_string($data)) {
+                $normalizedData = \is_scalar($data) ? [$data] : $this->prepareForDenormalization($data);
+                $resolvedTypes = [];
+                $replacedRealClass = \is_string($replacedClass) ? $this->getRealClassName($replacedClass) : null;
+                do {
+                    $resolvedTypes[$type] = true;
+                    if (null !== $this->subtypeResolver && null !== $replacedRealClass && is_a($replacedRealClass, $type, true) && null !== ($typeMapping = $this->classDiscriminatorResolver?->getMappingForClass($type)) && !isset($normalizedData[$this->getTypePropertyKey($typeMapping->getTypeProperty(), $type, $format, $context)])) {
+                        $type = $replacedRealClass;
+                        break;
+                    }
 
-                $type = $this->getClassDiscriminatorResolvedClass($normalizedData, $type, $context + [self::TYPE_PROPERTY_FORMAT => $format]);
-            } while (null !== $this->subtypeResolver && !isset($resolvedTypes[$type]));
-        }
-
-        $context['api_denormalize'] = true;
-
-        if ($this->resourceClassResolver->isResourceClass($type)) {
-            $resourceClass = $this->resourceClassResolver->getResourceClass($objectToPopulate, $type);
-            $context['resource_class'] = $resourceClass;
-
-            if (\is_array($data) && null !== $discriminatorMapping = $this->getDiscriminatorMapping($resourceClass, null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : $type)) {
-                $data = $this->prepareDiscriminatedData($data, $discriminatorMapping, null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : null, \is_string($replacedClass) ? $this->getRealClassName($replacedClass) : null, $type, $resourceClass, $context, $format);
-                $resourceClass = $context['resource_class'] = $discriminatorMapping['class'];
-            } elseif (\is_array($data) && null !== ($existingClass = null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : (\is_string($replacedClass) ? $this->getRealClassName($replacedClass) : null))) {
-                $this->validateTypeAgainstParentMappings($data, $existingClass, $context, $format);
+                    $type = $this->getClassDiscriminatorResolvedClass($normalizedData, $type, $context + [self::TYPE_PROPERTY_FORMAT => $format]);
+                } while (null !== $this->subtypeResolver && !isset($resolvedTypes[$type]));
             }
-        } elseif (($context['api_platform_input'] ?? false) && isset($context['resource_class'])) {
-            // A discriminated input DTO base (not itself a resource) resolves to a concrete
-            // subclass here: pin the resource class to that concrete class so constructor and
-            // setter argument metadata is read from the subclass and not the abstract base,
-            // which lacks subclass-only properties (and thus their types). The concrete is the
-            // discriminator-resolved $type on a fresh denormalization, or the class of the object
-            // being populated (e.g. PATCH), where $type is left as the abstract base.
-            $concreteClass = null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : $type;
-            if ($concreteClass !== $context['resource_class']) {
-                $resourceClass = $concreteClass;
-                $context['resource_class'] = $concreteClass;
+
+            $context['api_denormalize'] = true;
+
+            if ($this->resourceClassResolver->isResourceClass($type)) {
+                $resourceClass = $this->resourceClassResolver->getResourceClass($objectToPopulate, $type);
+                $context['resource_class'] = $resourceClass;
+
+                if (\is_array($data) && null !== $discriminatorMapping = $this->getDiscriminatorMapping($resourceClass, null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : $type)) {
+                    $data = $this->prepareDiscriminatedData($data, $discriminatorMapping, null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : null, \is_string($replacedClass) ? $this->getRealClassName($replacedClass) : null, $type, $resourceClass, $context, $format);
+                    $resourceClass = $context['resource_class'] = $discriminatorMapping['class'];
+                } elseif (\is_array($data) && null !== ($existingClass = null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : (\is_string($replacedClass) ? $this->getRealClassName($replacedClass) : null))) {
+                    $this->validateTypeAgainstParentMappings($data, $existingClass, $context, $format);
+                }
+            } elseif (($context['api_platform_input'] ?? false) && isset($context['resource_class'])) {
+                // A discriminated input DTO base (not itself a resource) resolves to a concrete
+                // subclass here: pin the resource class to that concrete class so constructor and
+                // setter argument metadata is read from the subclass and not the abstract base,
+                // which lacks subclass-only properties (and thus their types). The concrete is the
+                // discriminator-resolved $type on a fresh denormalization, or the class of the object
+                // being populated (e.g. PATCH), where $type is left as the abstract base.
+                $concreteClass = null !== $objectToPopulate ? $this->getObjectClass($objectToPopulate) : $type;
+                if ($concreteClass !== $context['resource_class']) {
+                    $resourceClass = $concreteClass;
+                    $context['resource_class'] = $concreteClass;
+                }
             }
         }
 
@@ -1043,6 +1055,20 @@ abstract class AbstractItemNormalizer extends AbstractObjectNormalizer implement
         }
 
         return $values;
+    }
+
+    private function getNamedResource(string $type, array $context): ?string
+    {
+        if (!is_a($type, ResourceAwareInterface::class, true)) {
+            return null;
+        }
+
+        $resource = $context['resource_class'] ?? null;
+        if (!\is_string($resource) || class_exists($resource) || interface_exists($resource) || !$this->resourceClassResolver->isResourceClass($resource)) {
+            return null;
+        }
+
+        return $resource;
     }
 
     /**
